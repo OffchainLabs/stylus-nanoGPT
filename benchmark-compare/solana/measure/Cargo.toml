@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "measure"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "measure"
+path = "src/main.rs"
+
+[dependencies]
+litesvm = "0.6"
+solana-sdk = "2.2"
+solana-compute-budget = "2.2"
+
+[profile.release]
+opt-level = 2

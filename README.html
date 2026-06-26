@@ -1,0 +1,201 @@
+<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'><title>stylus-nanogpt</title><style>
+:root { color-scheme: light dark; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #f6f8fa; }
+.md {
+  max-width: 880px; margin: 0 auto; padding: 48px 44px 80px;
+  background: #ffffff; color: #1f2328; line-height: 1.6;
+  font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  border-left: 1px solid #d0d7de; border-right: 1px solid #d0d7de; min-height: 100vh;
+}
+.md h1, .md h2 { border-bottom: 1px solid #d8dee4; padding-bottom: .3em; margin-top: 1.6em; }
+.md h1 { font-size: 2em; margin-top: .2em; }
+.md h2 { font-size: 1.5em; }
+.md h3 { font-size: 1.25em; margin-top: 1.4em; }
+.md a { color: #0969da; text-decoration: none; }
+.md a:hover { text-decoration: underline; }
+.md code {
+  font: 13px/1.45 ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  background: rgba(129,139,152,.18); padding: .2em .4em; border-radius: 6px;
+}
+.md pre {
+  background: #f6f8fa; padding: 16px; border-radius: 8px; overflow-x: auto;
+  border: 1px solid #d0d7de; line-height: 1.45;
+}
+.md pre code { background: none; padding: 0; font-size: 12.5px; }
+.md table { border-collapse: collapse; margin: 1em 0; display: block; overflow-x: auto; }
+.md th, .md td { border: 1px solid #d0d7de; padding: 7px 13px; text-align: left; }
+.md th { background: #f6f8fa; font-weight: 600; }
+.md tr:nth-child(2n) td { background: #f6f8fa; }
+.md blockquote {
+  margin: 1em 0; padding: 0 1em; color: #59636e; border-left: .25em solid #d0d7de;
+}
+.md hr { border: 0; border-top: 1px solid #d8dee4; margin: 2em 0; }
+.md ul, .md ol { padding-left: 2em; }
+.md li { margin: .25em 0; }
+@media (prefers-color-scheme: dark) {
+  body { background: #010409; }
+  .md { background: #0d1117; color: #e6edf3; border-color: #30363d; }
+  .md h1, .md h2 { border-color: #21262d; }
+  .md a { color: #4493f8; }
+  .md code { background: rgba(110,118,129,.4); }
+  .md pre, .md th { background: #161b22; border-color: #30363d; }
+  .md pre { border-color: #30363d; }
+  .md td, .md th { border-color: #30363d; }
+  .md tr:nth-child(2n) td { background: #161b22; }
+  .md blockquote { color: #9198a1; border-color: #30363d; }
+  .md hr { border-color: #21262d; }
+}
+</style></head><body><article class='md'><h1 id="stylus-nanogpt-an-on-chain-char-level-gpt-on-arbitrum-stylus">stylus-nanogpt — an on-chain char-level GPT on Arbitrum Stylus</h1>
+<p>A <strong>20,304-parameter, 1-layer character-level GPT</strong> (nanoGPT architecture, trained on
+tiny-Shakespeare) running entirely on-chain as an <strong>Arbitrum Stylus</strong> contract. The int8-quantized
+weights live in a shared on-chain data contract (an SSTORE2-style blob); the logic contract reads
+them at call time via <code>vm().code(BLOB)</code> and runs <strong>pure integer fixed-point</strong> inference (Stylus
+forbids floating point). (The original build embedded the weights in a single contract; the
+current/deployed build reads the shared blob — see <a href="#architecture-weights-in-a-shared-blob-contract">Architecture</a> below.)</p>
+<h2 id="verified-result">Verified result</h2>
+<p>Verified with <code>cargo stylus</code> <strong>0.10.2</strong> against Arbitrum Sepolia (ArbOS 60+):</p>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Value</th>
+<th>Limit</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Compressed (brotli) size</td>
+<td><strong>29.9 KB</strong> (29,889 B, <strong>2 of 4 fragments</strong>)</td>
+<td>96 KB (ArbOS 60+) ✅</td>
+</tr>
+<tr>
+<td>Uncompressed WASM</td>
+<td>54.3 KB</td>
+<td>256 KB ✅</td>
+</tr>
+<tr>
+<td>Params</td>
+<td>20,304 (int8 ≈ 20 KB)</td>
+<td></td>
+</tr>
+<tr>
+<td><code>cargo stylus check</code> (Arb Sepolia)</td>
+<td>passes activation</td>
+<td></td>
+</tr>
+<tr>
+<td>Activation data fee</td>
+<td>~0.000108 ETH</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>The "2 fragments" is the on-chain storage mechanism: the compressed program is split across
+contract-code fragments of ≤24 KB each, up to 4 (= 96 KB) on ArbOS 60+.</p>
+<h2 id="deployed-on-arbitrum-sepolia">Deployed on Arbitrum Sepolia</h2>
+<ul>
+<li><strong>Contract (latest, KV-cache): <code>0x6b232ce37d4b790769c0f83f9e030f985b56dd0e</code></strong>
+  — https://sepolia.arbiscan.io/address/0x6b232ce37d4b790769c0f83f9e030f985b56dd0e</li>
+<li>Shared weights blob: <code>0x9a5d7a51b52cc87933f2df7495a069d5fecea4d6</code></li>
+<li>Methods: <code>generate(string,uint8,uint64,uint8)</code> (recompute) and
+  <code>generateCached(string,uint8,uint64,uint8)</code> (KV-cache — identical output, ~linear gas).</li>
+<li>Activation tx: <code>0x466503f151ea601faf6a915c5650e35cdeccd15c2e3e008ee3f439214312be73</code>.
+  Deployed with <code>cargo stylus</code> 0.10.2, <code>--max-fee-per-gas-gwei=1</code>.</li>
+<li>Supersedes the original embedded single-contract build
+  <code>0xcb0b6bc921f7e5588cffd320f73850f326a26806</code> (weights baked in; this one reads the shared blob).</li>
+</ul>
+<p>On-chain output matches the local reference bit-for-bit:</p>
+<pre><code>cast call 0x6b23…dd0e &quot;generate(string,uint8,uint64,uint8)(string)&quot;       &quot;To be&quot; 8  42 80  =&gt; &quot;To be her bee&quot;
+cast call 0x6b23…dd0e &quot;generateCached(string,uint8,uint64,uint8)(string)&quot; &quot;To be&quot; 8  42 80  =&gt; &quot;To be her bee&quot;
+cast call 0x6b23…dd0e &quot;generateCached(string,uint8,uint64,uint8)(string)&quot; &quot;To be&quot; 40 42 80  =&gt; &quot;To be her beer,\nFor or and thiou by comme isi&quot;
+</code></pre>
+<p>Note: Stylus maps snake_case Rust names to camelCase ABI selectors (call <code>generateCached</code>). A
+prompt with a <em>trailing</em> newline can be stripped by the shell/<code>cast</code> (<code>$'ROMEO:\n'</code> → <code>"ROMEO:"</code>);
+the model then regenerates the newline itself.</p>
+<h2 id="benchmarks-stylus-vs-evm-vs-solana">Benchmarks: Stylus vs EVM vs Solana</h2>
+<p>The same model was ported to <strong>pure Solidity</strong> and to a <strong>native Solana program</strong> to show — with
+byte-identical output — what Stylus's compute model buys you for a compute- and memory-heavy job:</p>
+<ul>
+<li><strong>vs EVM:</strong> <strong>~200× less gas</strong> for the same (KV-cached) inference, and the Solidity version needs
+  <strong>&gt;32M gas</strong> (162M at n=8), so it <strong>can't run in an Arbitrum transaction at all</strong> (only as a free
+  <code>eth_call</code>); Stylus runs as a normal tx.</li>
+<li><strong>vs Solana:</strong> Stylus generates the <strong>full 59-token context in one transaction</strong> (<strong>4.1M gas</strong> —
+  well under the 32M per-tx cap; 8 MB memory), while Solana's hard <strong>1.4M-CU / 256 KB-heap</strong> per-tx
+  caps force the same work into <strong>≥26–30 chained transactions</strong> (a derived lower bound) with the
+  KV-cache spilled into an account.</li>
+</ul>
+<p>Across both, <strong>Stylus's cost also scales the most smoothly with output length</strong> — ~linear at
+~66K gas/token, versus the EVM's super-linear growth and Solana's ~8×-higher, rising per-token compute.</p>
+<p>Full tables, methodology, and the EVM + Solana ports:
+<strong><a href="benchmark-compare/README.md">benchmark-compare/</a></strong>. Reproduction steps + gotchas for all three
+runtimes (toolchains, the dev-node gas artifact, the SBF dependency pins): <strong><a href="AGENTS.md">AGENTS.md</a></strong>.</p>
+<h2 id="architecture-weights-in-a-shared-blob-contract">Architecture: weights in a shared blob contract</h2>
+<p>The current contract is <strong>two-contract</strong>: the weights + LUTs + vocab live in one 24,215-byte
+<strong>data contract</strong> (SSTORE2-style, code = <code>0x00 ++ blob</code>), and the <strong>logic contract</strong> reads them at
+call time with <code>self.vm().code(BLOB)</code> (EXTCODECOPY) — see <a href="src/lib.rs">src/lib.rs</a>; the offsets and
+scales into the blob are in <a href="src/layout.rs">src/layout.rs</a>. This is the <strong>same blob</strong> the EVM and
+Solana ports read, which is what makes the cross-runtime
+<a href="benchmark-compare/README.md">benchmarks</a> byte-identical.</p>
+<p>The <strong>original</strong> build instead embedded the 20 KB of weights inside a single contract via
+<code>include_bytes!</code> (that's the 29.9 KB "Verified result" above, contract <code>0xcb0b…</code>); the shared-blob
+form superseded it so all three runtimes read identical bytes and the logic contract stays small.
+For a 20 KB model either form is fine — a separate blob earns its keep for shared/upgradable
+weights or bigger models.</p>
+<h2 id="how-it-works-no-floats">How it works (no floats!)</h2>
+<ul>
+<li><strong>int8 weights</strong>, per-tensor symmetric scale; activations are i32/i64 fixed-point (12 frac bits).</li>
+<li><strong>matmul</strong>: <code>y = (scale · Σ w·x) &gt;&gt; 16</code>.</li>
+<li><strong>LayerNorm</strong>: integer mean/variance + integer reciprocal-sqrt (Newton).</li>
+<li><strong>softmax / GELU</strong>: precomputed lookup tables (exp 1025 entries, gelu 257) — generated in
+  Python, embedded as <code>const</code> arrays (can't compute <code>exp</code>/<code>erf</code> on-chain).</li>
+<li><strong>sampling</strong>: <code>splitmix64(seed)</code> PRNG → deterministic given the seed (consensus-safe).
+  <code>temp == 0</code> ⇒ greedy/argmax.</li>
+</ul>
+<p>The integer scheme was validated in Python against the float PyTorch model
+(<code>export/ref_fixedpoint.py</code>): <strong>93.8% next-token agreement</strong>, softmax probs within 0.02.
+<code>cargo test</code> then checks the Rust engine reproduces that reference bit-for-bit.</p>
+<h2 id="files">Files</h2>
+<pre><code>export/export_weights.py   ckpt.pt -&gt; int8 weights.bin + weights_meta.json
+export/ref_fixedpoint.py   numpy integer reference, validated vs float PyTorch
+export/pack_blob.py        weights.bin -&gt; benchmark-compare/evm/blob.bin (the shared blob)
+export/gen_rust.py         (legacy/reference) recomputes scales+LUTs for the embedded variant
+src/lib.rs                 Stylus contract: reads the shared blob; generate(prompt,n,seed,temp)
+src/gpt.rs                 integer fixed-point forward + sampling (the &quot;compute code&quot;)
+src/layout.rs              blob offsets + fixed-point consts (mirrors NanoGptEVM.sol)
+weights.bin                20,304 int8 bytes (packed into the shared blob)
+benchmark-compare/         EVM + Solana ports and the comparison data (see its README)
+</code></pre>
+<p>Regenerate weights from the trained model (needs the nanoGPT venv with torch):</p>
+<pre><code class="language-bash">VENV=/Users/jasonwan1/Work/code/nanoGPT/.venv/bin/python
+$VENV export/export_weights.py     # -&gt; weights.bin, export/weights_meta.json
+$VENV export/ref_fixedpoint.py     # validation report (optional)
+$VENV export/pack_blob.py          # -&gt; benchmark-compare/evm/blob.bin (the shared blob)
+# If the model changes, update the offsets/scales in src/layout.rs and
+# benchmark-compare/evm/src/NanoGptEVM.sol (export/gen_rust.py prints them for reference).
+</code></pre>
+<h2 id="build-test-check-deploy">Build / test / check / deploy</h2>
+<pre><code class="language-bash">cargo test --release                       # 5 tests: Rust == validated reference (incl. cache==recompute)
+cargo build --release --target wasm32-unknown-unknown
+
+# Size + on-chain activation check (needs an ArbOS-60+ RPC; `check` sends no tx):
+cargo stylus check --endpoint=https://sepolia-rollup.arbitrum.io/rpc
+
+# Deploy (needs a funded key on an ArbOS-60+ chain):
+cargo stylus deploy --endpoint=&lt;RPC&gt; --private-key-path=./key.txt
+#   local: nitro-testnode (./test-node.bash --init), RPC http://localhost:8547
+</code></pre>
+<h2 id="contract-interface">Contract interface</h2>
+<pre><code class="language-solidity">function generate(string prompt, uint8 n, uint64 seed, uint8 temp) returns (string)
+</code></pre>
+<ul>
+<li><code>prompt</code>: seed text (chars outside the 65-char vocab map to newline)</li>
+<li><code>n</code>: number of characters to generate</li>
+<li><code>seed</code>: PRNG seed (deterministic output)</li>
+<li><code>temp</code>: temperature × 100 (e.g. <code>80</code> = 0.8); <code>0</code> = greedy</li>
+</ul>
+<h2 id="quality-caveat">Quality caveat</h2>
+<p>This is a <strong>tech demo</strong>, not a useful generator. The model is tiny (val loss 1.98), so output
+is Shakespeare-<em>shaped</em> but full of invented words. Greedy (<code>temp=0</code>) collapses to <code>"the the
+the"</code>; use <code>temp≈80</code> for varied text, e.g. seed=1 → <code>"\nALLIXE:\nWew I thee, beek thee vil
+hassen"</code>. Provenance: <code>nanoGPT/out-20k/ckpt.pt</code>.</p></article></body></html>

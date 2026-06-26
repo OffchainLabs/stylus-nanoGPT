@@ -1,0 +1,333 @@
+<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'><title>stylus-nanogpt — benchmarks</title><style>
+:root { color-scheme: light dark; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #f6f8fa; }
+.md {
+  max-width: 880px; margin: 0 auto; padding: 48px 44px 80px;
+  background: #ffffff; color: #1f2328; line-height: 1.6;
+  font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  border-left: 1px solid #d0d7de; border-right: 1px solid #d0d7de; min-height: 100vh;
+}
+.md h1, .md h2 { border-bottom: 1px solid #d8dee4; padding-bottom: .3em; margin-top: 1.6em; }
+.md h1 { font-size: 2em; margin-top: .2em; }
+.md h2 { font-size: 1.5em; }
+.md h3 { font-size: 1.25em; margin-top: 1.4em; }
+.md a { color: #0969da; text-decoration: none; }
+.md a:hover { text-decoration: underline; }
+.md code {
+  font: 13px/1.45 ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  background: rgba(129,139,152,.18); padding: .2em .4em; border-radius: 6px;
+}
+.md pre {
+  background: #f6f8fa; padding: 16px; border-radius: 8px; overflow-x: auto;
+  border: 1px solid #d0d7de; line-height: 1.45;
+}
+.md pre code { background: none; padding: 0; font-size: 12.5px; }
+.md table { border-collapse: collapse; margin: 1em 0; display: block; overflow-x: auto; }
+.md th, .md td { border: 1px solid #d0d7de; padding: 7px 13px; text-align: left; }
+.md th { background: #f6f8fa; font-weight: 600; }
+.md tr:nth-child(2n) td { background: #f6f8fa; }
+.md blockquote {
+  margin: 1em 0; padding: 0 1em; color: #59636e; border-left: .25em solid #d0d7de;
+}
+.md hr { border: 0; border-top: 1px solid #d8dee4; margin: 2em 0; }
+.md ul, .md ol { padding-left: 2em; }
+.md li { margin: .25em 0; }
+@media (prefers-color-scheme: dark) {
+  body { background: #010409; }
+  .md { background: #0d1117; color: #e6edf3; border-color: #30363d; }
+  .md h1, .md h2 { border-color: #21262d; }
+  .md a { color: #4493f8; }
+  .md code { background: rgba(110,118,129,.4); }
+  .md pre, .md th { background: #161b22; border-color: #30363d; }
+  .md pre { border-color: #30363d; }
+  .md td, .md th { border-color: #30363d; }
+  .md tr:nth-child(2n) td { background: #161b22; }
+  .md blockquote { color: #9198a1; border-color: #30363d; }
+  .md hr { border-color: #21262d; }
+}
+</style></head><body><article class='md'><h1 id="benchmarks-the-same-on-chain-gpt-on-stylus-vs-evm-vs-solana">Benchmarks — the same on-chain GPT on Stylus vs EVM vs Solana</h1>
+<p>This folder ports the <strong>identical 20,304-parameter char-level GPT</strong> from the parent
+<a href="../README.md">stylus-nanogpt</a> project to <strong>pure Solidity (EVM)</strong> and to a <strong>native Solana
+program</strong>, and measures the cost of running the <em>same</em> inference on each runtime. All three
+produce <strong>byte-identical</strong> output (<code>generate("To be", 8, 42, 80)</code> → <code>"To be her bee"</code>), so the
+numbers are a true like-for-like comparison of the execution environments, not of the model.</p>
+<h2 id="tldr-stylus-is-built-for-exactly-this-compute-and-memory-heavy-workload">TL;DR — Stylus is built for exactly this (compute- and memory-heavy) workload</h2>
+<table>
+<thead>
+<tr>
+<th>vs</th>
+<th>Headline result</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>EVM (Solidity)</strong></td>
+<td><strong>~200× less gas</strong> — and can't even run in a tx</td>
+<td>The EVM's 256-bit word + memory-expansion model makes the same integer DSP enormously expensive; the Solidity port needs <strong>&gt;32M gas</strong> (162M at n=8), over Arbitrum's per-tx cap, so it's only callable as a free <code>eth_call</code>. Stylus runs as a normal transaction.</td>
+</tr>
+<tr>
+<td><strong>Solana</strong></td>
+<td><strong>1 transaction vs ~30</strong></td>
+<td>Stylus does the full 59-token context in one call (<strong>4.1M gas</strong>, under the 32M per-tx cap; 8 MB memory). Solana's hard <strong>1.4M-CU / 256 KB-heap</strong> per-tx caps force the work to be split and the KV-cache spilled into an account.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="contents">Contents</h2>
+<pre><code>benchmark-compare/
+├── evm/      Solidity port (foundry): src/NanoGptEVM.sol, shared weights blob (SSTORE2)
+└── solana/   native Solana program + in-process litesvm CU harness (see solana/README.md)
+</code></pre>
+<h2 id="one-design-three-runtimes">One design, three runtimes</h2>
+<p>All three share <strong>one architecture</strong>: the weights + LUTs + 65-char vocab live in a single
+<strong>24,215-byte blob</strong>, read at call time by the logic, which then runs the <strong>same integer
+fixed-point forward pass</strong> (no floating point anywhere). Only the "where the blob lives + how
+it's read" differs:</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>Stylus</th>
+<th>EVM (Solidity)</th>
+<th>Solana</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>logic</td>
+<td>Rust → WASM contract</td>
+<td>Solidity contract</td>
+<td>Rust → SBF program</td>
+</tr>
+<tr>
+<td>weights</td>
+<td>data contract (SSTORE2)</td>
+<td>data contract (SSTORE2)</td>
+<td>account (<code>data</code> = raw blob)</td>
+</tr>
+<tr>
+<td>read weights</td>
+<td><code>vm().code(blob)</code></td>
+<td><code>blob.code</code> (EXTCODECOPY)</td>
+<td><code>accounts[0].data</code></td>
+</tr>
+<tr>
+<td>return text</td>
+<td><code>String</code></td>
+<td><code>string</code></td>
+<td><code>set_return_data</code></td>
+</tr>
+</tbody>
+</table>
+<p>Deployed comparison contracts (Arbitrum Sepolia), Stylus and Solidity reading the <strong>same</strong> blob:</p>
+<table>
+<thead>
+<tr>
+<th>contract</th>
+<th>address</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>shared weights blob</td>
+<td><code>0x9a5d7a51b52cc87933f2df7495a069d5fecea4d6</code></td>
+</tr>
+<tr>
+<td>Stylus logic</td>
+<td><code>0x3204819276f1598d4822e5a26d19bd11fd4a5af1</code></td>
+</tr>
+<tr>
+<td>Solidity logic</td>
+<td><code>0x8a38d81dAFfe295A5895Bdb272B90fdA5011E671</code></td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="stylus-vs-evm-gas">Stylus vs EVM — gas</h2>
+<p>Same model, same inputs, <strong>byte-identical output</strong>, both ports using the <strong>KV-cache</strong>
+(<code>generateCached</code> — the path you'd actually deploy). Gas via <code>cast estimate</code>: <strong>Stylus on Arbitrum
+Sepolia</strong> (a real chain → realistic per-call cost) and <strong>EVM on local <code>anvil</code></strong> (uncapped, because
+the EVM version exceeds Arbitrum's 32M per-tx limit and can't be sent on-chain). The EVM gas model is
+identical on anvil and Arbitrum, so this is a fair gas comparison.</p>
+<table>
+<thead>
+<tr>
+<th>n</th>
+<th>Stylus gas</th>
+<th>EVM gas</th>
+<th>EVM / Stylus</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>8</td>
+<td>764,868</td>
+<td>162,653,132</td>
+<td><strong>213×</strong></td>
+</tr>
+<tr>
+<td>16</td>
+<td>1,236,031</td>
+<td>268,074,516</td>
+<td>217×</td>
+</tr>
+<tr>
+<td>32</td>
+<td>2,244,181</td>
+<td>490,786,881</td>
+<td>219×</td>
+</tr>
+<tr>
+<td>48</td>
+<td>3,340,994</td>
+<td>729,782,005</td>
+<td>218×</td>
+</tr>
+<tr>
+<td>59</td>
+<td>4,144,504</td>
+<td>903,873,082</td>
+<td><strong>218×</strong></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>~200× cheaper on Stylus</strong> at every n (<strong>213–219×</strong>). Stylus's per-token cost is ~linear
+  (<strong>~66K gas/token</strong>); the EVM is super-linear in <code>n</code> (Solidity's 256-bit words + memory-expansion
+  model), so the gap widens with output length.</li>
+<li>The EVM version blows past Arbitrum's <strong>32M per-tx cap</strong> (162M already at n=8, ~5×), so on Arbitrum
+  it <strong>can't be called in a transaction at all</strong>, only as a free <code>eth_call</code>. The full 59-token Stylus
+  run is <strong>4.1M gas — one ordinary transaction</strong>.</li>
+</ul>
+<blockquote>
+<p><strong>Why Sepolia, not a "same-chain" dev node?</strong> An earlier nitro dev-node run showed much higher
+Stylus figures (~2.2M for n=1). That was an artifact of that dev chain's <strong>init-gas configuration</strong>,
+not caching: on Sepolia the program is <em>not</em> cached (<code>codehashIsCached = false</code>) yet still costs
+~292K for n=1. So the Sepolia numbers are the realistic per-call cost on a real Arbitrum chain;
+<code>anvil</code>'s EVM gas is identical to Arbitrum's, so the gas model still matches across the two.</p>
+</blockquote>
+<hr />
+<h2 id="stylus-vs-solana-compute-memory">Stylus vs Solana — compute + memory</h2>
+<p>The same model as a native Solana program (program = logic, account = weights, <code>set_return_data</code>
+for output; details and the dependency/toolchain notes in <a href="solana/README.md">solana/README.md</a>).
+Compute-unit (CU) cost measured <strong>in-process with <a href="https://crates.io/crates/litesvm">litesvm</a></strong>
+(loads the prebuilt <code>.so</code>, injects the weights account, reads <code>compute_units_consumed</code>), with
+litesvm's CU cap lifted so the true cost is visible even above Solana's hard 1.4M-CU ceiling.</p>
+<p><code>generate("To be", n, 42, 80)</code>, <strong>cached</strong> path — byte-identical output to Stylus:</p>
+<table>
+<thead>
+<tr>
+<th>n</th>
+<th>Stylus gas (<code>generateCached</code>)</th>
+<th>Solana CU (cached)</th>
+<th>Solana txs needed (≥ CU ÷ 1.4M)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>8</td>
+<td>764,868</td>
+<td>5,945,046</td>
+<td>5</td>
+</tr>
+<tr>
+<td>16</td>
+<td>1,236,031</td>
+<td>9,984,026</td>
+<td>8</td>
+</tr>
+<tr>
+<td>32</td>
+<td>2,244,181</td>
+<td>18,668,462</td>
+<td>14</td>
+</tr>
+<tr>
+<td>48</td>
+<td>3,340,994</td>
+<td>28,170,120</td>
+<td>21</td>
+</tr>
+<tr>
+<td>59</td>
+<td>4,144,504</td>
+<td>35,185,139</td>
+<td><strong>26</strong></td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p><strong>What the "txs needed" column is — and isn't.</strong> It's <code>ceil(CU ÷ 1.4M)</code>: a <strong>lower bound</strong>, not a
+measured workflow. The CU is obtained by lifting litesvm's CU cap so a single instruction that
+<em>would</em> blow Solana's real 1.4M-CU limit still runs, then dividing. A real multi-transaction
+implementation <strong>is not built here</strong> — it would persist the 36 KB KV-cache in an account and stream
+tokens across txs, paying per-tx (de)serialization, account rent, and failure-recovery overhead
+this single-instruction measurement omits, so the real count is <strong>≥ this bound, never fewer</strong>. What
+does <em>not</em> depend on it: Solana's <strong>1.4M CU</strong> and <strong>256 KB heap</strong> per-tx limits are hard, and even
+the first cached call (5-token prompt + 1) already costs <strong>2.58M CU &gt; 1.4M</strong>, so the model provably cannot
+emit its first token in one Solana transaction. Stylus needs exactly one transaction for all 59.</p>
+</blockquote>
+<p>CU and gas are different units; the decisive difference is the <strong>per-transaction envelope</strong>:</p>
+<table>
+<thead>
+<tr>
+<th>limit (per tx)</th>
+<th>Stylus</th>
+<th>Solana</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>compute</td>
+<td>32M gas (Arbitrum One)</td>
+<td><strong>1.4M CU (hard, unraisable)</strong></td>
+</tr>
+<tr>
+<td>memory</td>
+<td><strong>8 MB</strong> linear memory</td>
+<td><strong>256 KB</strong> heap (default 32 KB)</td>
+</tr>
+<tr>
+<td>59-token job</td>
+<td><strong>1 transaction</strong> (4.1M gas)</td>
+<td><strong>≥26–30 transactions</strong> (35.2M CU ÷ 1.4M, lower bound)</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Compute ceiling.</strong> A single Solana token already needs ~2M CU &gt; 1.4M, so the model <strong>cannot
+  emit even one token in one transaction</strong>. The 59-token completion must be <strong>streamed across ≥26–30
+  transactions</strong> (a lower bound — see the note above), persisting the 36 KB KV-cache in an account
+  between them (~12 s of added latency and a multi-tx state machine). Stylus does the whole thing in <strong>one</strong> call.</li>
+<li><strong>Memory ceiling.</strong> Solana's 256 KB heap can't even hold the 36 KB KV-cache with the default
+  allocator; the port needs a custom 256 KB allocator <strong>plus a per-token heap-frame reset</strong> just to
+  reach the full context. Stylus's 8 MB linear memory is never the constraint — the KV-cache lives
+  in memory for the single call and is discarded, as scratch data should be.</li>
+<li><strong>Lowest, near-constant marginal cost.</strong> Stylus's KV-cache adds only <strong>~66K gas/token</strong> (~linear
+  in <code>n</code>). The EVM port is <strong>super-linear even with the same cache</strong> (its per-token gas climbs from
+  ~13M to ~16M as <code>n</code> grows), and Solana's per-token compute is <strong>~0.5–0.64M CU/token</strong> (≈8× Stylus's
+  and <em>rising</em> with position). So per generated token, Stylus is both the cheapest and most predictable.</li>
+</ul>
+<blockquote>
+<p>Net: for compute- and memory-heavy on-chain workloads, <strong>Stylus fits the whole job in one
+predictable transaction</strong> and its cost <strong>scales the most smoothly with output length</strong> (~linear,
+~66K gas/token), while Solana's fixed 1.4M-CU / 256 KB-heap envelope forces the same work to be
+fragmented across many transactions — with its per-token compute climbing far faster and the
+working set spilled into storage.</p>
+</blockquote>
+<hr />
+<h2 id="reproduce">Reproduce</h2>
+<pre><code class="language-bash"># EVM — the Solidity port is evm/src/NanoGptEVM.sol (foundry project). Gas was measured on local
+# anvil by deploying the blob + logic and calling generate() (&gt;32M gas, so it can't run on Arbitrum).
+
+# Solana — build the SBF program, then measure CU in-process (no validator/network):
+export PATH=&quot;$HOME/.local/share/solana/install/active_release/bin:$PATH&quot;
+cd solana &amp;&amp; cargo build-sbf       # -&gt; solana/target/deploy/solana_nanogpt.so
+cd measure &amp;&amp; cargo run --release  # prints the Solana CU tables above
+</code></pre>
+<p>The shared weights blob (<code>evm/blob.bin</code>, 24,215 bytes) is regenerated by
+<a href="../export/pack_blob.py"><code>../export/pack_blob.py</code></a>; the Solana account is loaded with those exact
+bytes (<code>DATA_BASE = 0</code>, no SSTORE2 prefix).</p>
+<p><strong>Full reproduction steps and gotchas</strong> (toolchains, the dev-node init-gas artifact, foundry arg-order
+traps, the Solana SBF dependency pins): <strong><a href="../AGENTS.md">../AGENTS.md</a></strong>.</p></article></body></html>

@@ -1,0 +1,10 @@
+# Rust build artifacts — root crate AND all nested crates (benchmark-compare/solana, .../measure)
+target/
+
+# Foundry (EVM) build artifacts
+benchmark-compare/evm/out/
+benchmark-compare/evm/cache/
+
+# Python
+__pycache__/
+*.pyc

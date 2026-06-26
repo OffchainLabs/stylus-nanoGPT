@@ -1,0 +1,197 @@
+<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'><title>solana-nanogpt</title><style>
+:root { color-scheme: light dark; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #f6f8fa; }
+.md {
+  max-width: 880px; margin: 0 auto; padding: 48px 44px 80px;
+  background: #ffffff; color: #1f2328; line-height: 1.6;
+  font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  border-left: 1px solid #d0d7de; border-right: 1px solid #d0d7de; min-height: 100vh;
+}
+.md h1, .md h2 { border-bottom: 1px solid #d8dee4; padding-bottom: .3em; margin-top: 1.6em; }
+.md h1 { font-size: 2em; margin-top: .2em; }
+.md h2 { font-size: 1.5em; }
+.md h3 { font-size: 1.25em; margin-top: 1.4em; }
+.md a { color: #0969da; text-decoration: none; }
+.md a:hover { text-decoration: underline; }
+.md code {
+  font: 13px/1.45 ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  background: rgba(129,139,152,.18); padding: .2em .4em; border-radius: 6px;
+}
+.md pre {
+  background: #f6f8fa; padding: 16px; border-radius: 8px; overflow-x: auto;
+  border: 1px solid #d0d7de; line-height: 1.45;
+}
+.md pre code { background: none; padding: 0; font-size: 12.5px; }
+.md table { border-collapse: collapse; margin: 1em 0; display: block; overflow-x: auto; }
+.md th, .md td { border: 1px solid #d0d7de; padding: 7px 13px; text-align: left; }
+.md th { background: #f6f8fa; font-weight: 600; }
+.md tr:nth-child(2n) td { background: #f6f8fa; }
+.md blockquote {
+  margin: 1em 0; padding: 0 1em; color: #59636e; border-left: .25em solid #d0d7de;
+}
+.md hr { border: 0; border-top: 1px solid #d8dee4; margin: 2em 0; }
+.md ul, .md ol { padding-left: 2em; }
+.md li { margin: .25em 0; }
+@media (prefers-color-scheme: dark) {
+  body { background: #010409; }
+  .md { background: #0d1117; color: #e6edf3; border-color: #30363d; }
+  .md h1, .md h2 { border-color: #21262d; }
+  .md a { color: #4493f8; }
+  .md code { background: rgba(110,118,129,.4); }
+  .md pre, .md th { background: #161b22; border-color: #30363d; }
+  .md pre { border-color: #30363d; }
+  .md td, .md th { border-color: #30363d; }
+  .md tr:nth-child(2n) td { background: #161b22; }
+  .md blockquote { color: #9198a1; border-color: #30363d; }
+  .md hr { border-color: #21262d; }
+}
+</style></head><body><article class='md'><h1 id="solana-nanogpt-the-same-micro-gpt-as-a-native-solana-program">solana-nanogpt — the same micro-GPT as a native Solana program</h1>
+<p>The identical <strong>20,304-param char-level GPT</strong> (same int8 weights, same integer fixed-point
+math as the Stylus build) ported to a <strong>native Solana program</strong>, to benchmark on-chain
+inference on Solana against Arbitrum Stylus.</p>
+<p>Output is <strong>byte-identical</strong> to Stylus and the float reference:
+<code>generate("To be", 8, seed=42, temp=80)</code> → <code>"To be her bee"</code> on both chains.</p>
+<h2 id="design-program-logic-account-weights-mirrors-the-stylus-two-contract-split">Design: program = logic, account = weights (mirrors the Stylus two-contract split)</h2>
+<table>
+<thead>
+<tr>
+<th>Stylus</th>
+<th>Solana</th>
+<th>role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>logic contract (<code>src/lib.rs</code>)</td>
+<td><strong>program</strong> (<code>src/lib.rs</code>)</td>
+<td>the compute (immutable code)</td>
+</tr>
+<tr>
+<td>weights data contract (SSTORE2)</td>
+<td><strong>account</strong> (<code>data = raw blob</code>, owned by the program)</td>
+<td>the 24,215-byte params blob</td>
+</tr>
+<tr>
+<td><code>vm().code(BLOB)</code> (EXTCODECOPY)</td>
+<td><code>accounts[0].data.borrow()</code></td>
+<td>read weights at call time</td>
+</tr>
+<tr>
+<td>return <code>String</code></td>
+<td><code>set_return_data(bytes)</code></td>
+<td>return generated text</td>
+</tr>
+</tbody>
+</table>
+<p>The weights blob is the same <code>../evm/blob.bin</code> (24,215 B = weights + LUTs + 65-char vocab), but
+with <strong><code>DATA_BASE = 0</code></strong> (a Solana account's data is raw bytes — no SSTORE2 <code>0x00</code> prefix).</p>
+<p>Instruction data layout (first byte = tag):</p>
+<pre><code>tag 0  write_chunk : [0][offset:u32 LE][bytes...]            -&gt; account.data[offset..] = bytes
+tag 1  generate    : [1][n:u8][temp:u8][seed:u64 LE][prompt] -&gt; KV-cache generation
+tag 2  generate_rc : [2][n:u8][temp:u8][seed:u64 LE][prompt] -&gt; full-recompute generation
+</code></pre>
+<p><code>src/gpt.rs</code> is the Stylus <code>gpt.rs</code> with <code>DATA_BASE = 0</code> and the constants inlined —
+the arithmetic is otherwise line-for-line identical, which is why the output matches bit-for-bit.</p>
+<p><strong>Weights account is loaded, not immutable.</strong> <code>write_chunk</code> (tag 0) is a setup-only loader: it
+requires the weights account to <em>sign</em>, so an arbitrary caller can't overwrite the weights (and it
+bounds-checks the offset). Unlike the EVM/Stylus SSTORE2 blob (immutable contract code), a Solana
+account stays writable by its key-holder — for true immutability you'd freeze or close it after
+loading. The benchmark bypasses <code>write_chunk</code> entirely (litesvm injects the account data directly).</p>
+<h2 id="the-256-kb-heap-problem-a-real-solana-constraint">The 256 KB heap problem (a real Solana constraint)</h2>
+<p><code>solana-program</code> 1.16's <strong>default heap is a hardcoded 32 KB</strong> (<code>entrypoint::HEAP_LENGTH</code>), and
+<code>request_heap_frame</code> is ignored by that default allocator. 32 KB can't even hold the 36 KB
+KV-cache. So the program enables its own crate feature <strong><code>custom-heap</code></strong> (which makes the
+<code>entrypoint!</code> macro skip its 32 KB allocator) and installs a <strong>256 KB <code>BumpAllocator</code></strong> — 256 KB
+being Solana's hard per-tx maximum. Every call must pair this with
+<code>ComputeBudgetInstruction::request_heap_frame(256 KB)</code>.</p>
+<p>The bump allocator <strong>never frees</strong> (<code>dealloc</code> is a no-op — this is how Solana's allocator works),
+so naive cumulative per-token allocation would exhaust the 256 KB and panic (OOM) after ~16–24
+tokens. To reach the full context anyway, <code>gpt.rs</code> adds a <strong>per-token heap-frame reset</strong>: the
+allocator keeps its position in the first heap word, so the program snapshots it before each
+token's scratch allocations and restores it after copying out the logits. Everything that must
+survive across tokens (the output ids, the KV-cache, the logits buffer) is allocated <em>before</em> the
+first snapshot, so it lives above the reset point and is never clobbered. Peak heap then equals
+<strong>one token's working set</strong> (~tens of KB) instead of the whole sequence's, so cached generation
+reaches the full 64 tokens. The arithmetic is untouched, so output stays bit-identical (the
+cross-check confirms it).</p>
+<h2 id="how-cu-is-measured-litesvm-in-process-not-a-validator">How CU is measured: litesvm (in-process), not a validator</h2>
+<p><code>solana-test-validator</code> 1.16.24 <strong>won't start on this macOS</strong> (Darwin 25.x) — it dies right after
+genesis extraction with a generic "blockstore error" (a 2023 build vs. a 2026 OS native-lib
+mismatch). So measurement uses <strong><a href="https://crates.io/crates/litesvm">litesvm</a></strong>, an in-process SVM
+that loads the prebuilt <code>.so</code>, lets us inject the weights account directly (<code>set_account</code>, no
+chunk-writing), and reports <code>compute_units_consumed</code> + <code>return_data</code> straight from the tx metadata.
+No validator, no network, no RocksDB. The harness (<code>measure/</code>) is a host binary (builds with the
+normal toolchain), so it sidesteps the old SBF-toolchain edition issues entirely.</p>
+<p>To measure the <em>true</em> CU even above the cap, the harness lifts litesvm's CU limit (the heap stays
+at Solana's real 256 KB max — that limit is enforced even in the simulator).</p>
+<h2 id="results-litesvm-cu-cap-lifted-to-measure-true-cost-heap-256-kb">Results (litesvm, CU cap lifted to measure true cost; heap = 256 KB)</h2>
+<p><code>generateCached("To be", n, seed=42, temp=80)</code> — byte-identical output to Stylus:</p>
+<table>
+<thead>
+<tr>
+<th>n</th>
+<th>Solana CU</th>
+<th>txs @ 1.4M cap</th>
+<th>output</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>8</td>
+<td>5,945,046</td>
+<td>5</td>
+<td><code>"To be her bee"</code></td>
+</tr>
+<tr>
+<td>16</td>
+<td>9,984,026</td>
+<td>8</td>
+<td><code>"To be her beer,\nFor o"</code></td>
+</tr>
+<tr>
+<td>32</td>
+<td>18,668,462</td>
+<td>14</td>
+<td><code>"To be her beer,\nFor or and thiou by c"</code></td>
+</tr>
+<tr>
+<td>48</td>
+<td>28,170,120</td>
+<td>21</td>
+<td><code>"…by comme ision lest,"</code></td>
+</tr>
+<tr>
+<td>59</td>
+<td>35,185,139</td>
+<td>26</td>
+<td><code>"…ision lest,\nWhecher, t"</code></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Reaches the <strong>full 64-token context</strong> (prompt 5 + 59). Marginal cost is <strong>~0.5–0.6M CU/token</strong>,
+  rising slowly with position (attention is O(t) per token, so the total is mildly quadratic).</li>
+<li><code>txs @ 1.4M cap = ceil(CU / 1,400,000)</code> — how many Solana transactions the work must be split
+  across, since 1.4M CU is the hard per-tx ceiling.</li>
+</ul>
+<h2 id="how-this-compares-to-stylus">How this compares to Stylus</h2>
+<p>The head-to-head tables (Stylus gas vs Solana CU, and vs the EVM port) live in the benchmark
+overview: <strong><a href="../README.md">../README.md</a></strong>. In one line: Stylus runs the full 59-token context in
+<strong>one transaction</strong> (4.1M gas, 8 MB memory), while Solana's hard <strong>1.4M-CU / 256 KB-heap</strong> per-tx
+limits force the same work into <strong>≥26–30 chained transactions</strong> (a lower bound — <code>ceil(35.2M ÷ 1.4M)</code>;
+a real implementation pays extra per-tx overhead, so never fewer) with the KV-cache persisted in an
+account between them.</p>
+<h2 id="build-measure">Build &amp; measure</h2>
+<pre><code class="language-bash"># from benchmark-compare/solana/ :
+# 1. Build the SBF program (.so) — needs the solana 1.16.24 build-sbf toolchain on PATH:
+export PATH=&quot;$HOME/.local/share/solana/install/active_release/bin:$PATH&quot;
+cargo build-sbf                         # -&gt; target/deploy/solana_nanogpt.so (~64 KB)
+
+# 2. Measure CU in-process (host binary; uses the active stable rustc, e.g. 1.88):
+cd measure &amp;&amp; cargo run --release       # prints the CU tables above
+</code></pre>
+<p>Dependency notes (old SBF toolchain vs. modern crates.io) baked into <code>Cargo.lock</code>: <code>blake3</code>
+pinned to 1.3.3, <code>ahash</code> to 0.8.6 (0.8.7+ uses <code>BuildHasher::hash_one</code>, unstable on the 1.16 SBF
+rustc), <code>jobserver</code> to 0.1.32, and the lock kept at v3. The <code>measure/</code> crate is a separate
+workspace so its modern solana-sdk 2.2 / litesvm 0.6 tree builds with the normal toolchain.</p></article></body></html>

@@ -1,0 +1,157 @@
+{
+  "config": {
+    "n_layer": 1,
+    "n_head": 4,
+    "n_embd": 36,
+    "block_size": 64,
+    "vocab_size": 65
+  },
+  "tensors": [
+    {
+      "name": "transformer.wte.weight",
+      "offset": 0,
+      "shape": [
+        65,
+        36
+      ],
+      "scale": 0.005847398690351351
+    },
+    {
+      "name": "transformer.wpe.weight",
+      "offset": 2340,
+      "shape": [
+        64,
+        36
+      ],
+      "scale": 0.0027796785662493368
+    },
+    {
+      "name": "transformer.h.0.ln_1.weight",
+      "offset": 4644,
+      "shape": [
+        36
+      ],
+      "scale": 0.01197175341328298
+    },
+    {
+      "name": "transformer.h.0.attn.c_attn.weight",
+      "offset": 4680,
+      "shape": [
+        108,
+        36
+      ],
+      "scale": 0.006910435327394741
+    },
+    {
+      "name": "transformer.h.0.attn.c_proj.weight",
+      "offset": 8568,
+      "shape": [
+        36,
+        36
+      ],
+      "scale": 0.0016329949061701617
+    },
+    {
+      "name": "transformer.h.0.ln_2.weight",
+      "offset": 9864,
+      "shape": [
+        36
+      ],
+      "scale": 0.011506883178170271
+    },
+    {
+      "name": "transformer.h.0.mlp.c_fc.weight",
+      "offset": 9900,
+      "shape": [
+        144,
+        36
+      ],
+      "scale": 0.002431219957006259
+    },
+    {
+      "name": "transformer.h.0.mlp.c_proj.weight",
+      "offset": 15084,
+      "shape": [
+        36,
+        144
+      ],
+      "scale": 0.001538887502640251
+    },
+    {
+      "name": "transformer.ln_f.weight",
+      "offset": 20268,
+      "shape": [
+        36
+      ],
+      "scale": 0.020072998963003085
+    }
+  ],
+  "itos": [
+    "\n",
+    " ",
+    "!",
+    "$",
+    "&",
+    "'",
+    ",",
+    "-",
+    ".",
+    "3",
+    ":",
+    ";",
+    "?",
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G",
+    "H",
+    "I",
+    "J",
+    "K",
+    "L",
+    "M",
+    "N",
+    "O",
+    "P",
+    "Q",
+    "R",
+    "S",
+    "T",
+    "U",
+    "V",
+    "W",
+    "X",
+    "Y",
+    "Z",
+    "a",
+    "b",
+    "c",
+    "d",
+    "e",
+    "f",
+    "g",
+    "h",
+    "i",
+    "j",
+    "k",
+    "l",
+    "m",
+    "n",
+    "o",
+    "p",
+    "q",
+    "r",
+    "s",
+    "t",
+    "u",
+    "v",
+    "w",
+    "x",
+    "y",
+    "z"
+  ],
+  "total_bytes": 20304
+}
